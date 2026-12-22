@@ -206,14 +206,36 @@ device.write_text(LIVE)
 
 # The observer keeps every payload of each topic, in order.
 log: dict[str, list[str]] = defaultdict(list)
-observer = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-observer.on_message = lambda _c, _u, message: log[message.topic].append(message.payload.decode())
-observer.connect(HOST, PORT)
-observer.subscribe([("homeassistant/#", 1), ("sidepulse/#", 1)])
-observer.loop_start()
-publisher = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
-publisher.connect(HOST, PORT)
-publisher.loop_start()
+
+
+def connected(topics: list | None = None, on_message=None) -> mqtt.Client:
+    """Return a client that the broker has accepted, and that subscribes on every connect.
+
+    The port of a broker in a container answers before the broker does. Then a plain
+    connect() succeeds, the connection drops, and a subscription sent on it is lost.
+    """
+    client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
+    accepted = threading.Event()
+
+    def on_connect(_client, _userdata, _flags, reason_code, _properties) -> None:
+        if not reason_code.is_failure:
+            if topics:
+                client.subscribe(topics)
+            accepted.set()
+
+    client.on_connect = on_connect
+    client.on_message = on_message
+    client.reconnect_delay_set(min_delay=1, max_delay=2)
+    client.connect_async(HOST, PORT)
+    client.loop_start()
+    if not accepted.wait(30):
+        sys.exit(f"No MQTT broker answers at {HOST}:{PORT}.")
+    return client
+
+
+observer = connected([("homeassistant/#", 1), ("sidepulse/#", 1)],
+                     lambda _c, _u, message: log[message.topic].append(message.payload.decode()))
+publisher = connected()
 
 # An earlier run can leave retained messages on the broker. Remove them, so that
 # every payload seen below comes from this run.
